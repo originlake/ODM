@@ -1,4 +1,4 @@
-FROM ubuntu:24.04 AS builder
+FROM ubuntu:24.04 AS builder_env
 
 # Env variables
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -8,20 +8,28 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # Prepare directories
 WORKDIR /code
 
-# Copy everything
-COPY . ./
+# Copy necessary files
+COPY scripts/linux/base.sh scripts/linux/base.sh
+COPY scripts/linux/prepare_develop.sh scripts/linux/prepare_develop.sh
+COPY requirements.txt requirements.txt
+COPY snap/ snap/
 
-# Run the build
-RUN bash configure.sh install
+# Install develop dependencies
+RUN bash scripts/linux/prepare_develop.sh
 
-# Run the tests
-ENV PATH="/code/venv/bin:$PATH"
-RUN bash test.sh
+# END builder_env
 
-# Clean Superbuild
-RUN bash configure.sh clean
+FROM builder_env AS builder
 
-### END Builder
+COPY docker docker
+COPY SuperBuild SuperBuild
+COPY scripts/linux/build.sh scripts/linux/build.sh
+
+# Install and compile then clean
+RUN bash scripts/linux/build.sh 
+
+
+# ### END Builder
 
 ### Use a second image for the final asset to reduce the number and
 # size of the layers.
@@ -35,18 +43,25 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 WORKDIR /code
 
-# Copy everything we built from the builder
-COPY --from=builder /code /code
-
-ENV PATH="/code/venv/bin:$PATH"
+COPY scripts/linux/base.sh scripts/linux/base.sh
+COPY scripts/linux/prepare_runtime.sh scripts/linux/prepare_runtime.sh
+COPY snap/ snap/
 
 # Install shared libraries that we depend on via APT, but *not*
 # the -dev packages to save space!
-# Also run a smoke test on ODM and OpenSfM
-RUN bash configure.sh installruntimedepsonly \
-  && apt-get clean \
-  && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
-  && bash run.sh --help \
+RUN bash scripts/linux/prepare_runtime.sh \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+
+# Copy everything we built from the builder
+COPY --from=builder /code /code
+
+COPY . ./
+
+ENV PATH="/code/venv/bin:$PATH"
+
+# Run a smoke test on ODM and OpenSfM
+RUN bash run.sh --help \
   && bash -c "eval $(python3 /code/opendm/context.py) && python3 -c 'from opensfm import io, pymap'"
 
 # Entry point
